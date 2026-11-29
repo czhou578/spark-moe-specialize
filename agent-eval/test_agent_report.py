@@ -66,3 +66,20 @@ def test_other_model_names(out):
     out("D1", [row(f"L{i}", 0, "pass", model="deepseek") for i in range(1, 5)])
     out("D1h", [row(f"L{i}", 0, "wrong" if i == 1 else "pass", model="deepseek-high") for i in range(1, 5)])
     assert "| deepseek-high vs deepseek | +0.0 (" in rep.table("D1h", "D1") and "| -25.0 (" in rep.table("D1h", "D1")
+
+
+def test_pair_models():
+    assert rep.pair_models({"deepseek-high"}, {"qwen", "deepseek"}) == [("deepseek-high", "deepseek")]
+    assert rep.pair_models({"qwen", "deepseek-high"}, {"qwen", "deepseek"}) == [
+        ("deepseek-high", "deepseek"), ("qwen", "qwen")]
+    assert rep.pair_models({"qwen"}, {"qwen", "qwen-big"}) == [("qwen", "qwen")]
+    assert rep.pair_models({"a"}, {"b"}) == [("a", "b")]          # one model each: the old rule
+    assert rep.pair_models({"a", "c"}, {"b", "d"}) == []
+    assert rep.pair_models({"deepseekx"}, {"deepseek", "qwen"}) == []   # a prefix needs the dash
+
+
+def test_other_model_names_against_a_mixed_point(out):
+    out("P", [row(f"L{i}", 0, "pass", model=m) for i in range(1, 5) for m in ("qwen", "deepseek")])
+    out("D1h", [row(f"L{i}", 0, "wrong" if i == 1 else "pass", model="deepseek-high") for i in range(1, 5)])
+    text = rep.table("D1h", "P")
+    assert "| deepseek-high vs deepseek | +0.0 (" in text and "| -25.0 (" in text and "| qwen" not in text.split("Against")[1]
