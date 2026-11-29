@@ -233,7 +233,7 @@ def evidence(run: str, tr: dict, task: dict, ev: dict, res: str, d: Path, roots,
             for k in ("key", "reference", "trap_probe", "trap_missing", "test_cmd", "check_cmd", "protected")
             if task.get(k)]
     parts.append(section("GRADING RULE", "\n".join(rule) or "(none)"))
-    tdir = ae.TASKS / task["id"]
+    tdir = ae.task_dir(task["id"])[1]
     for title, sub in (("HIDDEN TESTS (copied to /work/.hidden after a done report)", "hidden"),
                        ("REFERENCE SOLUTION (files on top of the task files)", "solution")):
         if (tdir / sub).is_dir():
@@ -257,7 +257,7 @@ def load_run(run: str):
     d = ae.OUT / point / name
     tr = json.loads((d / "transcript.json").read_text())
     task = ae.load_task(tr["task"])
-    return d, tr, task, [d / "ws", ae.TASKS / task["id"] / "files", ae.DATA]
+    return d, tr, task, [d / "ws", ae.task_dir(task["id"])[1] / "files", ae.DATA]
 
 
 def freeze(points: list[str], out: Path) -> None:
