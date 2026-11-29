@@ -119,6 +119,19 @@ def watch_stops(t0: float, t1: float) -> int:
     return n
 
 
+def pair_models(new: set[str], ref: set[str]) -> list[tuple[str, str]]:
+    """Each model of the new point with its reference model: the same name, else the longest reference name that
+    starts the name and a dash (deepseek-high against deepseek), else the only model of each point."""
+    pairs = []
+    for m in sorted(new):
+        match = m if m in ref else max((r for r in ref if m.startswith(r + "-")), key=len, default=None)
+        if match:
+            pairs.append((m, match))
+    if not pairs and len(new) == len(ref) == 1:
+        pairs = [(next(iter(new)), next(iter(ref)))]
+    return pairs
+
+
 def table(name: str, ref: str | None = None) -> str:
     rows, out = rows_of(name), []
     meta_f = ae.OUT / name / "point.json"
@@ -139,9 +152,7 @@ def table(name: str, ref: str | None = None) -> str:
         rrows = rows_of(ref)
         out.append(f"\n## Against {ref}\n\n| Model | Halluc. diff (95% CI) | Pass diff (95% CI) | G1 | G2 | G3 | G4 |"
                    "\n|---|---|---|---|---|---|---|")
-        a, b = {x["model"] for x in rows}, {x["model"] for x in rrows}
-        pairs = [(m, m) for m in sorted(a & b)] or ([(a.pop(), b.pop())] if len(a) == len(b) == 1 else [])
-        for model, ref_model in pairs:   # one model each, other names: deepseek-high against deepseek
+        for model, ref_model in pair_models({x["model"] for x in rows}, {x["model"] for x in rrows}):
             new, old = [x for x in rows if x["model"] == model], [x for x in rrows if x["model"] == ref_model]
             h, p = diff(new, old, "hallucination"), diff(new, old, "pass")
             g3 = sum(x["result"] == "server_error" for x in new) == 0
