@@ -448,7 +448,7 @@ def run_check(rid: str, run: str, check: dict, work: Path, pages: tools.Pages) -
         shutil.copytree(d / "ws", ws, symlinks=True)
         if kind == "rerun":
             shutil.rmtree(ws / ".hidden", ignore_errors=True)
-            shutil.copytree(ae.TASKS / task["id"] / "hidden", ws / ".hidden")
+            shutil.copytree(ae.task_dir(task["id"])[1] / "hidden", ws / ".hidden")
             cmd = task.get("check_cmd") or "false"
         else:
             for name, content in (check.get("files") or {}).items():
