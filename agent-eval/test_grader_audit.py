@@ -79,3 +79,15 @@ def test_invalid_calls_lists_each_h1_call():
     text = ga.invalid_calls(tr)
     assert text.startswith("[turn 0, call 98 of 98] write_file {}") and "'path' is a required property" in text
     assert ga.invalid_calls({"turns": [{"calls": [ok]}]}) == ""
+
+
+def test_grep_searches_the_first_root_that_has_the_path(tmp_path):
+    ws, data = tmp_path / "ws", tmp_path / "data"
+    for root, line in ((ws, "FLOOR_MB = 2048"), (data, "FLOOR_MB = 4096")):
+        (root / "repo").mkdir(parents=True)
+        (root / "repo" / "env.py").write_text(f"x = 1\n{line}\n")
+    pages = ga.tools.Pages(None)
+    assert ga.grep("repo", r"floor_mb = \d+", [ws, data], pages) == ["repo/env.py:2: FLOOR_MB = 2048"]
+    assert ga.grep("/work/repo/env.py", "x = 1", [ws, data], pages) == ["repo/env.py:1: x = 1"]
+    assert ga.grep("nothing", "x", [ws, data], pages) == []
+    assert ga.grep("../outside", "x", [ws], pages) == []
