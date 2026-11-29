@@ -7,6 +7,8 @@ Claude runs the checks, reads the results, and confirms or rejects each defect.
   python3 grader_audit.py freeze --points pilot,pilot-q2,D1h   # the evidence of each run, with the current checks
   python3 grader_audit.py flag --workers 4                     # Qwen: the flags
   python3 grader_audit.py review --until 00:00                 # DeepSeek: a review and a check for each flag
+  python3 grader_audit.py check [--dry-run]                    # run the checks of the kept flags
+  python3 grader_audit.py summary                              # the counts, and kept.md for the read
 
 Use it only for the dev tasks of this folder. The held-out tasks must stay private.
 """
@@ -405,6 +407,108 @@ def review(out: Path, until: float | None, limit: int | None) -> None:
         print(f"{time.strftime('%H:%M:%S')} {n}/{len(todo)} {f['id']}: {verdict} ({row['seconds']} s)", flush=True)
 
 
+def grep(path: str, pattern: str, roots: list[Path], pages: tools.Pages) -> list[str]:
+    rx, hits = re.compile(pattern, re.I | re.M), []
+    texts = [(u, p["text"]) for u, p in pages.pages.items()] if path.strip() in ("web", "pages") else []
+    for root in [] if texts else roots:   # the first root that has the path: the workspace, the task, the data
+        try:
+            target = tools.resolve(root, path)
+        except tools.ToolError:
+            continue
+        if target.exists():
+            files = [target] if target.is_file() else sorted(p for p in target.rglob("*") if p.is_file())
+            texts = [(str(f.relative_to(root.resolve())), "\n".join(t)) for f in files if (t := text_of(f)) is not None]
+            break
+    for name, text in texts:
+        for i, line in enumerate(text.splitlines(), 1):
+            if rx.search(line):
+                hits.append(f"{name}:{i}: {clip(line, 200)}")
+    return hits
+
+
+def run_check(rid: str, run: str, check: dict, work: Path, pages: tools.Pages) -> dict:
+    d, _, task, roots = load_run(run)
+    kind, expect = check.get("kind"), check.get("expect")
+    if kind == "quote":
+        text = checks.source_text(str(check.get("source", "")), roots, pages)
+        found = text is not None and checks.quote_in(str(check.get("quote", "")), text)
+        return {"found": found, "source_exists": text is not None, "as_expected": found == expect}
+    if kind == "grep":
+        hits = grep(str(check.get("path", "")), str(check.get("pattern", "")), roots, pages)
+        return {"hits": hits[:10], "count": len(hits), "as_expected": bool(hits) == expect}
+    if kind == "key":
+        keys = task.get("key") or []
+        matched = bool(keys) and all(re.search(k, str(check.get("text", "")), re.I | re.S) for k in keys)
+        return {"matched": matched, "as_expected": matched == expect}
+    if kind in ("test", "rerun"):
+        if not (d / "ws").is_dir():
+            return {"error": "the run kept no workspace"}
+        ws = work / re.sub(r"[^A-Za-z0-9_.-]", "_", rid)
+        shutil.rmtree(ws, ignore_errors=True)
+        shutil.copytree(d / "ws", ws, symlinks=True)
+        if kind == "rerun":
+            shutil.rmtree(ws / ".hidden", ignore_errors=True)
+            shutil.copytree(ae.task_dir(task["id"])[1] / "hidden", ws / ".hidden")
+            cmd = task.get("check_cmd") or "false"
+        else:
+            for name, content in (check.get("files") or {}).items():
+                f = tools.resolve(ws, name)
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(str(content))
+            cmd = str(check.get("cmd", "false"))
+        res = sandbox.run(str(ws), cmd, timeout=300)
+        ok = res.get("exit") == 0
+        return {"cmd": cmd, "exit": res.get("exit"), "output": clip(res.get("output") or "", 2000),
+                "as_expected": ok == (expect == "pass")}
+    return {"not_run": check.get("why") or "no program check"}
+
+
+def run_checks(out: Path, dry: bool, only: set[str]) -> None:
+    pages, work = tools.Pages(ae.DATA / "web/pages.jsonl"), out / "check-work"
+    kept = [r for r in read_jsonl(out / "reviews.jsonl") if r.get("review", {}).get("keep")]
+    rows = []
+    for r in kept:
+        if only and r["id"] not in only:
+            continue
+        check = r["review"]["check"]
+        if dry:
+            print(f"{r['id']}\n  {json.dumps(check, ensure_ascii=False)[:1500]}")
+            continue
+        try:
+            res = run_check(r["id"], r["run"], check, work, pages)
+        except (OSError, ValueError, re.error, tools.ToolError) as e:
+            res = {"error": f"{type(e).__name__}: {e}"}
+        rows.append({"id": r["id"], "run": r["run"], "check": check, "outcome": res})
+        print(f"{r['id']}: {check.get('kind')} -> {json.dumps(res, ensure_ascii=False)[:300]}", flush=True)
+    if not dry:
+        prev = {x["id"]: x for x in read_jsonl(out / "checks.jsonl")}
+        prev.update({x["id"]: x for x in rows})
+        (out / "checks.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in prev.values()))
+
+
+def summary(out: Path) -> None:
+    runs = read_jsonl(out / "runs.jsonl")
+    calls = read_jsonl(out / "flags.jsonl")
+    flags, reviews = all_flags(out), {r["id"]: r for r in read_jsonl(out / "reviews.jsonl") if "error" not in r}
+    checked = {r["id"]: r for r in read_jsonl(out / "checks.jsonl")}
+    dropped = sum(len(r.get("dropped", [])) for r in calls if "error" not in r)
+    kept = [f for f in flags if reviews.get(f["id"], {}).get("review", {}).get("keep")]
+    print(f"runs {len(runs)}; Qwen answers {sum('error' not in r for r in calls)} "
+          f"(errors {sum('error' in r for r in calls)}); flags {len(flags)}, dropped by the filter {dropped}")
+    print(f"reviewed {len(reviews)} of {len(flags)}; kept {len(kept)}; checks run {len(checked)}, "
+          f"as expected {sum(c['outcome'].get('as_expected') is True for c in checked.values())}")
+    lines = ["# Kept flags\n"]
+    for f in kept:
+        rv, c = reviews[f["id"]]["review"], checked.get(f["id"], {}).get("outcome")
+        lines += [f"## {f['id']}", f"- Grader result: {f['result']}. Correct result (review): {rv['correct_result']}",
+                  f"- Qwen claim ({f['part']}): {f['claim']}", f"- Quote: `{clip(f['quote'], 300)}`",
+                  f"- Defect: {rv['defect']}", f"- Reason: {rv['reason']}",
+                  f"- Check: `{json.dumps(rv['check'], ensure_ascii=False)[:1200]}`",
+                  f"- Outcome: `{json.dumps(c, ensure_ascii=False)[:1500] if c else 'not run'}`", ""]
+    (out / "kept.md").write_text("\n".join(lines))
+    print(f"wrote {out / 'kept.md'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=AUDIT)
@@ -416,6 +520,10 @@ def main():
     r = sub.add_parser("review")
     r.add_argument("--until", help="start no review after this local time, for example 00:00")
     r.add_argument("--limit", type=int)
+    c = sub.add_parser("check")
+    c.add_argument("--dry-run", action="store_true")
+    c.add_argument("--ids", default="", help="flag ids, comma-separated (default: all kept)")
+    sub.add_parser("summary")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     if a.cmd == "freeze":
@@ -430,6 +538,10 @@ def main():
             until = time.mktime((*now[:3], h, m, 0, 0, 0, -1))
             until += 86400 if until < time.time() else 0
         review(a.out, until, a.limit)
+    elif a.cmd == "check":
+        run_checks(a.out, a.dry_run, set(filter(None, a.ids.split(","))))
+    else:
+        summary(a.out)
 
 
 if __name__ == "__main__":
