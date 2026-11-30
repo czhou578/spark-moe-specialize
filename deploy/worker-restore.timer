@@ -1,0 +1,11 @@
+# Starts worker-restore.service at 23:00 PT each day (scripts/worker_swap.sh ensure).
+[Unit]
+Description=Restore DeepSeek and Qwen at 23:00 PT each day
+
+[Timer]
+OnCalendar=*-*-* 23:00 America/Los_Angeles
+Persistent=false
+Unit=worker-restore.service
+
+[Install]
+WantedBy=timers.target
