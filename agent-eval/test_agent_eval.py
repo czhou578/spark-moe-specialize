@@ -224,3 +224,35 @@ def test_endpoint(env, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["agent_eval.py", "point", "--name", "x", "--mix", "nobody=1"])
     with pytest.raises(SystemExit):
         ae.main()
+
+
+@pytest.fixture
+def default_harness(monkeypatch):
+    """Undo a load_harness: it changes module globals and the tool descriptions."""
+    for name in ("SYSTEM", "NUDGE", "MAX_TURNS", "MAX_NUDGES", "HARNESS_SHA"):
+        monkeypatch.setattr(ae, name, getattr(ae, name))
+    monkeypatch.setattr(ae.tools, "SCHEMAS", json.loads(json.dumps(ae.tools.SCHEMAS)))
+
+
+def test_harness_file(env, monkeypatch, default_harness):
+    f = env / "h.json"
+    f.write_text(json.dumps({"system": "Be brief.", "nudge": "Go on.", "max_turns": 2,
+                             "tool_descriptions": {"grep": "Find text."}}))
+    ae.load_harness(f)
+    assert ae.harness()["max_nudges"] == 3 and ae.harness()["tool_descriptions"]["run"].startswith("Run a bash")
+    stub = use(monkeypatch, [reply(content="hmm"), reply(content="still hmm")])
+    row = run(env)
+    assert row["turns"] == 2 and row["stop"] == "turns"   # max_turns 2 stops the run before the third nudge
+    body = stub.bodies[-1]
+    assert body["messages"][0]["content"] == "Be brief." and body["messages"][-1]["content"] == "Go on."
+    assert {t["function"]["name"]: t["function"]["description"] for t in body["tools"]}["grep"] == "Find text."
+    assert ae.HARNESS_SHA == ae.sha(f)
+    assert ae.tools.SCHEMA["grep"]["required"] == ["pattern"]   # the schema of the calls does not change
+
+
+@pytest.mark.parametrize("bad", [{"model": "x"}, {"system": " "}, {"max_turns": 0}, {"max_turns": 41},
+                                 {"max_nudges": True}, {"tool_descriptions": {"shell": "x"}},
+                                 {"tool_descriptions": ["grep"]}, {"tool_descriptions": {"grep": ""}}, []])
+def test_bad_harness(bad, default_harness):
+    with pytest.raises(ValueError):
+        ae.parse_harness(bad)

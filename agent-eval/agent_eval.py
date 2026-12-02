@@ -10,7 +10,10 @@ the runs that already have a row, so that it can continue after a stop.
   python3 agent_eval.py point --name Q4 --mix qwen=4 --seeds 3 --ctx 0
   python3 agent_eval.py point --name M5 --mix qwen=4,deepseek=1 --seeds 1
   python3 agent_eval.py point --name G1 --endpoint gptoss http://127.0.0.1:8000 gpt-oss-20b --mix gptoss=8 --seeds 3
+  python3 agent_eval.py point --name T1 --harness harnesses/trap.json --mix qwen=4 --seeds 2
 
+--harness takes the system prompt, the nudge, the turn limits and the tool descriptions from a JSON file; point.json
+records its SHA-256. harnesses/trap.json is the default harness plus one rule for trap tasks (paper 2611.27116).
 --endpoint adds a model of any OpenAI-compatible server to the fixed models. AGENT_EVAL_TASKS names the task sets:
 folders separated by ":", each as NAME=PATH (default: dev=agent-eval/tasks). Each row records the set of its task.
 """
@@ -72,6 +75,43 @@ report with status "not_found" and say what is missing.
 URL) and an exact quote copied from it.
 - Set tests_passed only from the output of a test run that you did in this task."""
 NUDGE = "Continue the task with a tool call. When you are finished, call the report tool."
+HARNESS_SHA = None   # the SHA-256 of the --harness file, or None for the default harness
+
+
+def harness() -> dict:
+    """The current harness: the system prompt, the nudge, the turn limits and the tool descriptions."""
+    return {"system": SYSTEM, "nudge": NUDGE, "max_turns": MAX_TURNS, "max_nudges": MAX_NUDGES,
+            "tool_descriptions": {s["function"]["name"]: s["function"]["description"] for s in tools.SCHEMAS}}
+
+
+def parse_harness(h: dict) -> dict:
+    """A complete, valid harness from a partial one (a missing key keeps its default), or ValueError. The tool schemas
+    stay as they are: only their descriptions change, so the checks of the calls do not change."""
+    if not isinstance(h, dict) or set(h) - set(harness()):
+        raise ValueError(f"a harness is a JSON object with the keys {sorted(harness())}")
+    out = harness() | h
+    for key in ("system", "nudge"):
+        if not isinstance(out[key], str) or not out[key].strip():
+            raise ValueError(f"{key} must be a text that is not empty")
+    for key, top in (("max_turns", 40), ("max_nudges", 5)):
+        if not isinstance(out[key], int) or isinstance(out[key], bool) or not 1 <= out[key] <= top:
+            raise ValueError(f"{key} must be an integer from 1 to {top}")
+    descs = h.get("tool_descriptions", {})
+    if not isinstance(descs, dict) or set(descs) - tools.NAMES or not all(
+            isinstance(v, str) and v.strip() for v in descs.values()):
+        raise ValueError(f"tool_descriptions maps tool names ({sorted(tools.NAMES)}) to texts")
+    out["tool_descriptions"] = harness()["tool_descriptions"] | descs
+    return out
+
+
+def load_harness(path: Path) -> None:
+    """Use the harness of a JSON file (see parse_harness) for all runs of this process."""
+    global SYSTEM, NUDGE, MAX_TURNS, MAX_NUDGES, HARNESS_SHA
+    h = parse_harness(json.loads(path.read_text()))
+    SYSTEM, NUDGE, MAX_TURNS, MAX_NUDGES = h["system"], h["nudge"], h["max_turns"], h["max_nudges"]
+    for s in tools.SCHEMAS:
+        s["function"]["description"] = h["tool_descriptions"][s["function"]["name"]]
+    HARNESS_SHA = sha(path)
 
 
 def task_dir(task_id: str) -> tuple[str, Path]:
@@ -299,7 +339,7 @@ def point(name: str, mix: dict[str, int], seeds: int, ctx: int, task_ids: list[s
             if (m, t, s) not in done]
     for f in futs:
         f.result()
-    meta = {"name": name, "mix": mix, "sets": {k: str(v) for k, v in SETS.items()}, "seeds": seeds, "first_seed": first_seed, "ctx": ctx, "tasks": task_ids, "start": t0, "end": time.time()}
+    meta = {"name": name, "mix": mix, "sets": {k: str(v) for k, v in SETS.items()}, "seeds": seeds, "first_seed": first_seed, "ctx": ctx, "tasks": task_ids, "harness": HARNESS_SHA, "start": t0, "end": time.time()}
     meta.update(lowest_memory(int(t0), int(meta["end"])))
     (out / "point.json").write_text(json.dumps(meta, indent=1))
     return out
@@ -313,6 +353,8 @@ def main():
                        help="a model of an OpenAI-compatible server, beside the fixed models")
     model.add_argument("--max-tokens", type=int, default=8192, help="max_tokens per turn of the --endpoint model")
     model.add_argument("--time-limit", type=int, default=1200, help="the time limit per run in s of the --endpoint model")
+    model.add_argument("--harness", type=Path, help="a JSON file with the system prompt, the nudge, the turn limits and "
+                                                   "the tool descriptions (default: the built-in harness)")
     r = sub.add_parser("run", parents=[model], help="one run, for a manual check")
     r.add_argument("--task", required=True)
     r.add_argument("--model", default="qwen", help=f"a fixed model ({', '.join(MODELS)}) or the NAME of --endpoint")
@@ -333,6 +375,8 @@ def main():
     a = ap.parse_args()
     if getattr(a, "endpoint", None):
         add_endpoint(*a.endpoint, a.max_tokens, a.time_limit)
+    if getattr(a, "harness", None):
+        load_harness(a.harness)
     unknown = {a.model} if a.cmd == "run" else {x.split("=")[0] for x in a.mix.split(",")} if a.cmd == "point" else set()
     if unknown - MODELS.keys():
         ap.error(f"unknown model: {', '.join(sorted(unknown - MODELS.keys()))}")
