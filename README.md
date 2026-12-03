@@ -466,6 +466,7 @@ measure a different inference engine for a later project, and are not part of th
 | [pair_watch.sh](scripts/pair_watch.sh) | The memory watch: below 2 GiB available it stops the Qwen server, and never DeepSeek |
 | [worker_swap.sh](scripts/worker_swap.sh) | Shares the DeepSeek slot with Inkling 2 Mini: `inkling` stops DeepSeek and serves Inkling on port 8000, `deepseek` restores DeepSeek, `status` shows the servers |
 | [worker-restore.timer](deploy/worker-restore.timer) | Runs `worker_swap.sh ensure` at 23:00 each day: it restores DeepSeek if Inkling holds the slot |
+| [drop_page_cache.py](tools/drop_page_cache.py) | Drops the model weights from the page cache (`posix_fadvise`, no root). `worker_swap.sh` runs it before a DeepSeek start, because a full page cache makes a CUDA start fail with "out of memory" |
 | [cap_switch.sh](scripts/cap_switch.sh) | The DeepSeek context cap of 160k (§8.3). Written and tested, not used |
 
 **Not in git.** Everything in `data/`: the Qwen data (`qwen-data/`) and checkpoints (`qwen-k*/`, `qwen-draft-*/`), the test
