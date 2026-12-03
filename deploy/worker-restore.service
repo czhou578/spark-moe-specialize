@@ -1,10 +1,12 @@
 # The night restore of the DeepSeek slot (scripts/worker_swap.sh ensure). The timer of the same name starts it at
-# 23:00 PT each day. It does nothing when DeepSeek is up and no Inkling container exists. Otherwise it stops Inkling
-# and brings DeepSeek and Qwen back, so the night jobs (00:30) and the stock bot (05:00) have their model.
+# 23:00 PT each day. It does nothing when DeepSeek and Qwen are up and no Inkling container exists. Otherwise it
+# stops Inkling and brings DeepSeek and Qwen back, so the night jobs (00:30) and the stock bot (05:00) have their
+# model. When only Qwen is down, it starts only Qwen. Only the comments and the Description changed on 2026-12-02,
+# so an installed copy works as it is.
 # Install: copy both files to ~/.config/systemd/user/, then
 #   systemctl --user daemon-reload && systemctl --user enable --now worker-restore.timer
 [Unit]
-Description=Restore DeepSeek and Qwen if Inkling holds the DeepSeek slot
+Description=Restore DeepSeek and Qwen if Inkling holds the DeepSeek slot or a worker is down
 
 [Service]
 Type=oneshot

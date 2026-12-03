@@ -53,6 +53,12 @@ def test_ensure_does_nothing_when_deepseek_is_up(tmp_path):
     assert "nothing done" in log
 
 
+def test_ensure_starts_only_qwen_when_only_qwen_is_down(tmp_path):
+    rc, log, calls = swap(tmp_path, "ensure", qwen="down")
+    assert (rc, calls) == (0, ["drop_cache", "qwen_start"]), log
+    assert "RESTORE DONE: DeepSeek up, Qwen up" in log
+
+
 def test_ensure_restores_in_the_fixed_order_when_inkling_serves(tmp_path):
     rc, log, calls = swap(tmp_path, "ensure", ds="down", ink="up")
     assert rc == 0, log

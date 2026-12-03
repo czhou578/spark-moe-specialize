@@ -4,7 +4,8 @@
 #   worker_swap.sh inkling    stop DeepSeek when it is idle, then serve Inkling 2 Mini on port 8000
 #   worker_swap.sh deepseek   stop Inkling, then bring DeepSeek (8888) and Qwen (8889) back
 #   worker_swap.sh ensure     the 23:00 timer (deploy/worker-restore.timer): the same as `deepseek`, but it does
-#                             nothing when DeepSeek is up and no Inkling container exists
+#                             nothing when DeepSeek and Qwen are up and no Inkling container exists. When only
+#                             Qwen is down (a failed restore, or a stop of the memory watch), it starts only Qwen
 # `inkling` and `deepseek` start themselves in the tmux session `worker-swap` under `job run`, so a lost SSH
 # connection does not stop a swap. They show the log until the swap ends. The log is logs/worker-swap.log.
 #
@@ -207,8 +208,8 @@ case "$ACTION" in
   deepseek) to_deepseek ;;
   ensure)
     if [ -n "$(find "$HOLD" -mmin -1440 2> /dev/null)" ]; then log "ensure: the hold file $HOLD exists: nothing done"
-    elif healthy 8888 && [ -z "$(ink_state)" ]; then log "ensure: DeepSeek is up and no Inkling container exists: nothing done (Qwen $(healthy 8889 && echo up || echo DOWN))"
-    else to_deepseek; fi ;;
+    elif healthy 8888 && healthy 8889 && [ -z "$(ink_state)" ]; then log "ensure: DeepSeek and Qwen are up and no Inkling container exists: nothing done"
+    else to_deepseek; fi ;;  # with DeepSeek up, this starts only Qwen
 esac
 rc=$?
 log "end: $ACTION, exit $rc"
