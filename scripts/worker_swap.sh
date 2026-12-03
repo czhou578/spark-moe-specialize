@@ -4,7 +4,8 @@
 #   worker_swap.sh inkling    stop DeepSeek when it is idle, then serve Inkling 2 Mini on port 8000
 #   worker_swap.sh deepseek   stop Inkling, then bring DeepSeek (8888) and Qwen (8889) back
 #   worker_swap.sh ensure     the 23:00 timer (deploy/worker-restore.timer): the same as `deepseek`, but it does
-#                             nothing when DeepSeek is up and no Inkling container exists
+#                             nothing when DeepSeek and Qwen are up and no Inkling container exists. When only
+#                             Qwen is down (a failed restore, or a stop of the memory watch), it starts only Qwen
 # `inkling` and `deepseek` start themselves in the tmux session `worker-swap` under `job run`, so a lost SSH
 # connection does not stop a swap. They show the log until the swap ends. The log is logs/worker-swap.log.
 #
@@ -16,8 +17,11 @@
 # so the memory watch stopped Qwen later. Qwen is down for 5 to 9 minutes. A server gets up to IDLE_WAIT seconds to
 # become idle before its stop; `inkling` then stops nothing, and the restore goes on, because the night jobs need
 # DeepSeek. After the restore, one request tests each server. A failed restore sends ALERT_TO a message.
+# Before each server start, tools/drop_page_cache.py drops the model weights in CACHE_DIRS from the page cache.
+# A full page cache made the Qwen start after a DeepSeek start fail with "CUDA error: out of memory" (2026-12-02).
 #
-# Environment: SEQS (Inkling sequences, default 4), FORCE, LOG, ALERT_TO (default discord:#general), IDLE_WAIT.
+# Environment: SEQS (Inkling sequences, default 4), FORCE, LOG, ALERT_TO (default discord:#general), IDLE_WAIT,
+# CACHE_DIRS (the folders of the page-cache drop, separated by spaces).
 # A file results/worker-restore.hold that is less than 24 hours old makes `ensure` do nothing (a test window).
 # SWAP_STUB names a file that replaces the server functions (tests/test_worker_swap.py).
 set -u
@@ -38,6 +42,8 @@ IDLE_WAIT=${IDLE_WAIT:-600}
 DS_WAIT=${DS_WAIT:-1500}
 INK_WAIT=${INK_WAIT:-1200}
 TICK=${TICK:-5}
+DROP_PY=${DROP_PY:-$(dirname "$(readlink -f "$0")")/../tools/drop_page_cache.py}
+CACHE_DIRS=${CACHE_DIRS:-$HOME/.cache/huggingface/hub /home/colin-spark/Projects/DeepSeek-v4-Flash-One-DGX-Spark/data $S/data}
 ACTION=${1:-status}
 
 log() { echo "$(date '+%F %T') $*"; }
@@ -52,10 +58,9 @@ ds_start() { docker start "$DS_CONTAINER" > /dev/null; }
 ink_state() { docker inspect -f '{{.State.Status}}' "$INK" 2> /dev/null; }
 ink_rm() { docker logs "$INK" > "${LOG%.log}-inkling-server.log" 2>&1; docker rm -f "$INK" > /dev/null 2>&1; }
 alert() { hermes send -q -t "$ALERT_TO" -s "worker-swap on the Spark" "$1" || log "the alert was not sent"; }
-drop_cache() {  # a large page cache can make a CUDA allocation fail here: drop the Inkling weights from it
-  python3 -I -c 'import os, glob
-for p in glob.glob(os.path.expanduser("~/.cache/huggingface/hub/models--thinkingmachines--Inkling-2-Mini/blobs/*")):
-    fd = os.open(p, os.O_RDONLY); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.close(fd)'
+drop_cache() {  # a full page cache can make a CUDA allocation fail with 20+ GiB "available": drop the weights from it
+  # shellcheck disable=SC2086
+  log "$(python3 -I "$DROP_PY" $CACHE_DIRS 2>&1 | tail -1)"
 }
 qwen_pid() {  # the recorded Qwen pid, if that process is the Qwen server on port 8889
   local p c
@@ -118,7 +123,6 @@ to_deepseek() {  # 0: DeepSeek and Qwen are up and each answered one request
     healthy 8000 && { wait_until "$IDLE_WAIT" idle 8000 || log "Inkling stayed busy for $IDLE_WAIT s: stop it anyway"; }
     ink_rm
   fi
-  drop_cache
   if ! healthy 8888; then
     phase "stop Qwen"
     healthy 8889 && { wait_until "$IDLE_WAIT" idle 8889 || log "Qwen stayed busy for $IDLE_WAIT s: stop it anyway"; }
@@ -126,10 +130,12 @@ to_deepseek() {  # 0: DeepSeek and Qwen are up and each answered one request
     phase "start DeepSeek"
     ds_stop
     wait_until 120 eval '[ "$(avail)" -ge 100 ]' || log "only $(avail) GiB available before the DeepSeek start"
+    drop_cache
     ds_up || { log "second try"; ds_stop; ds_up; }
   fi
   if ! healthy 8889; then
     phase "start Qwen"
+    drop_cache  # the DeepSeek start read about 80 GiB of weights into the page cache (the failure of 2026-12-02)
     qwen_start || log "the Qwen start command failed"
   fi
   local ok=1 p
@@ -202,8 +208,8 @@ case "$ACTION" in
   deepseek) to_deepseek ;;
   ensure)
     if [ -n "$(find "$HOLD" -mmin -1440 2> /dev/null)" ]; then log "ensure: the hold file $HOLD exists: nothing done"
-    elif healthy 8888 && [ -z "$(ink_state)" ]; then log "ensure: DeepSeek is up and no Inkling container exists: nothing done (Qwen $(healthy 8889 && echo up || echo DOWN))"
-    else to_deepseek; fi ;;
+    elif healthy 8888 && healthy 8889 && [ -z "$(ink_state)" ]; then log "ensure: DeepSeek and Qwen are up and no Inkling container exists: nothing done"
+    else to_deepseek; fi ;;  # with DeepSeek up, this starts only Qwen
 esac
 rc=$?
 log "end: $ACTION, exit $rc"

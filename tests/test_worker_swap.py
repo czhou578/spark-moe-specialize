@@ -25,7 +25,7 @@ ink_state() { case "$(st ink)" in up) echo running;; down) echo exited;; esac; }
 ink_rm() { call ink_rm; echo none > $STUB_DIR/ink; }
 ink_run() { call "ink_run $1"; [ "$(cat $STUB_DIR/ink_boot)" = "$1" ] && echo up > $STUB_DIR/ink; }
 ink_boot() { ink_run "$1"; healthy 8000; }
-drop_cache() { :; }
+drop_cache() { call drop_cache; }
 qwen_stop() { call qwen_stop; echo down > $STUB_DIR/qwen; }
 qwen_start() { call qwen_start; echo up > $STUB_DIR/qwen; }
 smoke() { healthy $1; }
@@ -33,9 +33,9 @@ alert() { call "alert $1"; }
 '''
 
 
-def swap(tmp, action, ds="up", qwen="up", ink="none", boots=("ok",), busy="0", ink_boot="draft", **env):
+def swap(tmp, action, ds="up", qwen="up", ink="none", boots=("ok",), busy="0", ink_boot="draft", stub=STUB, **env):
     for name, text in (("ds", ds), ("qwen", qwen), ("ink", ink), ("busy", busy), ("ink_boot", ink_boot), ("calls", ""),
-                       ("boots", "\n".join(boots) + "\n"), ("stub.sh", STUB)):
+                       ("boots", "\n".join(boots) + "\n"), ("stub.sh", stub)):
         (tmp / name).write_text(text)
     (tmp / "results").mkdir(exist_ok=True)
     env = {**os.environ, "S": str(tmp), "SWAP_STUB": str(tmp / "stub.sh"), "STUB_DIR": str(tmp), "SWAP_DIRECT": "1",
@@ -53,11 +53,33 @@ def test_ensure_does_nothing_when_deepseek_is_up(tmp_path):
     assert "nothing done" in log
 
 
+def test_ensure_starts_only_qwen_when_only_qwen_is_down(tmp_path):
+    rc, log, calls = swap(tmp_path, "ensure", qwen="down")
+    assert (rc, calls) == (0, ["drop_cache", "qwen_start"]), log
+    assert "RESTORE DONE: DeepSeek up, Qwen up" in log
+
+
 def test_ensure_restores_in_the_fixed_order_when_inkling_serves(tmp_path):
     rc, log, calls = swap(tmp_path, "ensure", ds="down", ink="up")
     assert rc == 0, log
-    assert calls == ["ink_rm", "qwen_stop", "ds_stop", "ds_start", "qwen_start"]
+    assert calls == ["ink_rm", "qwen_stop", "ds_stop", "drop_cache", "ds_start", "drop_cache", "qwen_start"]
     assert "RESTORE DONE: DeepSeek up, Qwen up" in log
+
+
+def test_a_qwen_start_beside_a_running_deepseek_drops_the_page_cache_first(tmp_path):
+    rc, log, calls = swap(tmp_path, "deepseek", qwen="down")
+    assert (rc, calls) == (0, ["drop_cache", "qwen_start"]), log
+
+
+def test_the_real_page_cache_drop_runs_the_tool_and_logs_its_line(tmp_path):
+    weights = tmp_path / "weights"
+    weights.mkdir()
+    with open(weights / "w.safetensors", "wb") as fh:
+        fh.truncate(300 * 2**20)                       # sparse: no data on the disk
+    stub = STUB.replace("drop_cache() { call drop_cache; }\n", "")
+    rc, log, calls = swap(tmp_path, "deepseek", qwen="down", stub=stub, CACHE_DIRS=str(weights))
+    assert (rc, calls) == (0, ["qwen_start"]), log
+    assert "page cache: advised 1 files (0 GiB), MemFree " in log
 
 
 def test_ensure_stops_a_busy_inkling_after_the_wait(tmp_path):
@@ -69,7 +91,8 @@ def test_ensure_stops_a_busy_inkling_after_the_wait(tmp_path):
 def test_a_failed_first_start_gets_a_second_try(tmp_path):
     rc, log, calls = swap(tmp_path, "deepseek", ds="down", ink="up", boots=("fail", "ok"))
     assert rc == 0, log
-    assert calls == ["ink_rm", "qwen_stop", "ds_stop", "ds_start", "ds_stop", "ds_start", "qwen_start"]
+    assert calls == ["ink_rm", "qwen_stop", "ds_stop", "drop_cache", "ds_start", "ds_stop", "ds_start", "drop_cache",
+                     "qwen_start"]
 
 
 def test_a_failed_restore_sends_an_alert_and_still_starts_qwen(tmp_path):
@@ -113,5 +136,6 @@ def test_inkling_stops_nothing_when_deepseek_stays_busy(tmp_path):
 def test_a_failed_inkling_start_restores_deepseek(tmp_path):
     rc, log, calls = swap(tmp_path, "inkling", ink_boot="never")
     assert rc == 1, log
-    assert calls == ["ds_stop", "ink_run draft", "ink_run nodraft", "qwen_stop", "ds_stop", "ds_start", "qwen_start"]
+    assert calls == ["ds_stop", "ink_run draft", "ink_run nodraft", "qwen_stop", "ds_stop", "drop_cache", "ds_start",
+                     "drop_cache", "qwen_start"]
     assert "RESTORE DONE" in log
