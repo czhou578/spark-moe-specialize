@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent.parent   # the repo root
 STUB = r'''
 st() { cat $STUB_DIR/$1; }
 call() { echo "$*" >> $STUB_DIR/calls; }
-healthy() { case $1 in 8888) [ "$(st ds)" = up ];; 8889) [ "$(st qwen)" = up ];; 8000) [ "$(st ink)" = up ];; esac; }
+healthy() { case $1 in 8888) [ "$(st ds)" = up ];; 8000) [ "$(st ink)" = up ];; esac; }
 busy() { cat $STUB_DIR/busy; }
 avail() { echo 110; }
 port_free() { true; }
@@ -26,15 +26,13 @@ ink_rm() { call ink_rm; echo none > $STUB_DIR/ink; }
 ink_run() { call "ink_run $1"; [ "$(cat $STUB_DIR/ink_boot)" = "$1" ] && echo up > $STUB_DIR/ink; }
 ink_boot() { ink_run "$1"; healthy 8000; }
 drop_cache() { :; }
-qwen_stop() { call qwen_stop; echo down > $STUB_DIR/qwen; }
-qwen_start() { call qwen_start; echo up > $STUB_DIR/qwen; }
 smoke() { healthy $1; }
 alert() { call "alert $1"; }
 '''
 
 
-def swap(tmp, action, ds="up", qwen="up", ink="none", boots=("ok",), busy="0", ink_boot="draft", **env):
-    for name, text in (("ds", ds), ("qwen", qwen), ("ink", ink), ("busy", busy), ("ink_boot", ink_boot), ("calls", ""),
+def swap(tmp, action, ds="up", ink="none", boots=("ok",), busy="0", ink_boot="draft", **env):
+    for name, text in (("ds", ds), ("ink", ink), ("busy", busy), ("ink_boot", ink_boot), ("calls", ""),
                        ("boots", "\n".join(boots) + "\n"), ("stub.sh", STUB)):
         (tmp / name).write_text(text)
     (tmp / "results").mkdir(exist_ok=True)
@@ -56,8 +54,8 @@ def test_ensure_does_nothing_when_deepseek_is_up(tmp_path):
 def test_ensure_restores_in_the_fixed_order_when_inkling_serves(tmp_path):
     rc, log, calls = swap(tmp_path, "ensure", ds="down", ink="up")
     assert rc == 0, log
-    assert calls == ["ink_rm", "qwen_stop", "ds_stop", "ds_start", "qwen_start"]
-    assert "RESTORE DONE: DeepSeek up, Qwen up" in log
+    assert calls == ["ink_rm", "ds_stop", "ds_start"]
+    assert "RESTORE DONE: DeepSeek up" in log
 
 
 def test_ensure_stops_a_busy_inkling_after_the_wait(tmp_path):
@@ -69,14 +67,14 @@ def test_ensure_stops_a_busy_inkling_after_the_wait(tmp_path):
 def test_a_failed_first_start_gets_a_second_try(tmp_path):
     rc, log, calls = swap(tmp_path, "deepseek", ds="down", ink="up", boots=("fail", "ok"))
     assert rc == 0, log
-    assert calls == ["ink_rm", "qwen_stop", "ds_stop", "ds_start", "ds_stop", "ds_start", "qwen_start"]
+    assert calls == ["ink_rm", "ds_stop", "ds_start", "ds_stop", "ds_start"]
 
 
-def test_a_failed_restore_sends_an_alert_and_still_starts_qwen(tmp_path):
+def test_a_failed_restore_sends_an_alert(tmp_path):
     rc, log, calls = swap(tmp_path, "ensure", ds="down", ink="up", boots=("fail", "fail"))
     assert rc == 1, log
-    assert calls[-2:] == ["qwen_start", "alert"]
-    assert "RESTORE FAIL: DeepSeek DOWN, Qwen up" in log
+    assert calls[-2:] == ["ds_start", "alert"]
+    assert "RESTORE FAIL: DeepSeek DOWN" in log
 
 
 def test_the_hold_file_stops_ensure(tmp_path):
@@ -113,5 +111,5 @@ def test_inkling_stops_nothing_when_deepseek_stays_busy(tmp_path):
 def test_a_failed_inkling_start_restores_deepseek(tmp_path):
     rc, log, calls = swap(tmp_path, "inkling", ink_boot="never")
     assert rc == 1, log
-    assert calls == ["ds_stop", "ink_run draft", "ink_run nodraft", "qwen_stop", "ds_stop", "ds_start", "qwen_start"]
+    assert calls == ["ds_stop", "ink_run draft", "ink_run nodraft", "ds_stop", "ds_start"]
     assert "RESTORE DONE" in log

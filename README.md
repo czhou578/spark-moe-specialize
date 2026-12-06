@@ -464,8 +464,8 @@ measure a different inference engine for a later project, and are not part of th
 | [qwen_fit.sh](scripts/qwen_fit.sh) | The test windows of a second model alone: memory, speed, and the image tests (`plans/PLAN_SECOND_MODEL_FIT.md`) |
 | [pair_run.sh](scripts/pair_run.sh) | Boots Qwen K 208 beside the running DeepSeek and runs the load tests of §8 (`VISION=1` for vision) |
 | [pair_watch.sh](scripts/pair_watch.sh) | The memory watch: below 2 GiB available it stops the Qwen server, and never DeepSeek |
-| [worker_swap.sh](scripts/worker_swap.sh) | Shares the DeepSeek slot with Inkling 2 Mini: `inkling` stops DeepSeek and serves Inkling on port 8000, `deepseek` restores DeepSeek and Qwen, `status` shows the servers |
-| [worker-restore.timer](deploy/worker-restore.timer) | Runs `worker_swap.sh ensure` at 23:00 each day: it restores DeepSeek and Qwen if Inkling holds the slot |
+| [worker_swap.sh](scripts/worker_swap.sh) | Shares the DeepSeek slot with Inkling 2 Mini: `inkling` stops DeepSeek and serves Inkling on port 8000, `deepseek` restores DeepSeek, `status` shows the servers |
+| [worker-restore.timer](deploy/worker-restore.timer) | Runs `worker_swap.sh ensure` at 23:00 each day: it restores DeepSeek if Inkling holds the slot |
 | [cap_switch.sh](scripts/cap_switch.sh) | The DeepSeek context cap of 160k (§8.3). Written and tested, not used |
 
 **Not in git.** Everything in `data/`: the Qwen data (`qwen-data/`) and checkpoints (`qwen-k*/`, `qwen-draft-*/`), the test

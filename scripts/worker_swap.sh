@@ -2,7 +2,7 @@
 # Share the DeepSeek slot of the Spark with Inkling 2 Mini. The two models do not fit in the memory together.
 #   worker_swap.sh status     show which servers are up; changes nothing
 #   worker_swap.sh inkling    stop DeepSeek when it is idle, then serve Inkling 2 Mini on port 8000
-#   worker_swap.sh deepseek   stop Inkling, then bring DeepSeek (8888) and Qwen (8889) back
+#   worker_swap.sh deepseek   stop Inkling, then bring DeepSeek (8888) back
 #   worker_swap.sh ensure     the 23:00 timer (deploy/worker-restore.timer): the same as `deepseek`, but it does
 #                             nothing when DeepSeek is up and no Inkling container exists
 # `inkling` and `deepseek` start themselves in the tmux session `worker-swap` under `job run`, so a lost SSH
@@ -11,11 +11,11 @@
 # CAUTION: while Inkling serves, the stock bot, the night jobs and the deepseek-reasoner agent have no model.
 # `inkling` refuses to start in the hours of the scheduled DeepSeek jobs (quiet_now); FORCE=1 turns that off.
 #
-# The restore order is fixed: stop Inkling, stop Qwen, start DeepSeek, start Qwen. A DeepSeek start beside Qwen
-# failed on 2026-11-29 (the start check saw 89.04 GiB and needs 90.05 GiB), and a start that worked left 2.3 GiB,
-# so the memory watch stopped Qwen later. Qwen is down for 5 to 9 minutes. A server gets up to IDLE_WAIT seconds to
-# become idle before its stop; `inkling` then stops nothing, and the restore goes on, because the night jobs need
-# DeepSeek. After the restore, one request tests each server. A failed restore sends ALERT_TO a message.
+# The restore order is fixed: stop Inkling, start DeepSeek. The Qwen 3.6 server (port 8889) was part of the restore
+# until 2026-12-06; its weights are deleted, so the script does not stop or start it. DeepSeek needs about 90 GiB
+# free at its start, so stop every other model server first (the script stops only Inkling). A server gets up to
+# IDLE_WAIT seconds to become idle before its stop; `inkling` then stops nothing, and the restore goes on.
+# After the restore, one request tests DeepSeek. A failed restore sends ALERT_TO a message.
 #
 # Environment: SEQS (Inkling sequences, default 4), FORCE, LOG, ALERT_TO (default discord:#general), IDLE_WAIT.
 # A file results/worker-restore.hold that is less than 24 hours old makes `ensure` do nothing (a test window).
@@ -23,10 +23,8 @@
 set -u
 S=${S:-/home/colin-spark/Projects/dsv4-specialize}
 LOG=${LOG:-$S/logs/worker-swap.log}
-PIDFILE=${PIDFILE:-$S/results/pair-qwen.pid}
 HOLD=${HOLD:-$S/results/worker-restore.hold}
 DS_CONTAINER=${DS_CONTAINER:-deepseek-v4-flash-code226t5-deepseek-v4-flash-1}
-QWEN_START=${QWEN_START:-python3 -I /home/colin-spark/Projects/night-dream/spikes/qwen_lora_test.py --restore-only}
 IMAGE=vllm/vllm-openai@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e
 IMODEL=thinkingmachines/Inkling-2-Mini
 INK=${INK:-inkling-worker}
@@ -57,20 +55,6 @@ drop_cache() {  # a large page cache can make a CUDA allocation fail here: drop 
 for p in glob.glob(os.path.expanduser("~/.cache/huggingface/hub/models--thinkingmachines--Inkling-2-Mini/blobs/*")):
     fd = os.open(p, os.O_RDONLY); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.close(fd)'
 }
-qwen_pid() {  # the recorded Qwen pid, if that process is the Qwen server on port 8889
-  local p c
-  p=$(cat "$PIDFILE" 2> /dev/null) && [ -n "$p" ] && c=$(tr '\0' ' ' < "/proc/$p/cmdline" 2> /dev/null) || return 1
-  case "$c" in *" serve "*"--port 8889 "*) echo "$p" ;; *) return 1 ;; esac
-}
-qwen_stop() {
-  local p i
-  p=$(qwen_pid) || return 0
-  kill -TERM -- -"$p" 2> /dev/null || kill -TERM "$p"
-  for i in $(seq 1 90); do [ -d "/proc/$p" ] || return 0; sleep 1; done
-  kill -KILL -- -"$p" 2> /dev/null || kill -KILL "$p"
-  sleep 5
-}
-qwen_start() { $QWEN_START 9>&-; }  # the Qwen server must not hold the lock of this script
 smoke() {  # one short chat request to the server on port $1 gives HTTP 200
   local m
   m=$(curl -s --max-time 10 "http://127.0.0.1:$1/v1/models" | grep -oE '"id": ?"[^"]+"' | head -1 | cut -d'"' -f4)
@@ -112,7 +96,7 @@ ds_up() {  # start DeepSeek and wait for its health; 1 when the container stops 
   wait_until "$DS_WAIT" eval 'healthy 8888 || case "$(ds_state)" in running | restarting) false ;; *) true ;; esac'
   healthy 8888 || { log "DeepSeek did not start: $(docker logs --tail 400 "$DS_CONTAINER" 2>&1 | grep -E 'ValueError|CUDA' | tail -1 | cut -c1-300)"; return 1; }
 }
-to_deepseek() {  # 0: DeepSeek and Qwen are up and each answered one request
+to_deepseek() {  # 0: DeepSeek is up and answered one request
   if [ -n "$(ink_state)" ]; then
     phase "stop Inkling"
     healthy 8000 && { wait_until "$IDLE_WAIT" idle 8000 || log "Inkling stayed busy for $IDLE_WAIT s: stop it anyway"; }
@@ -120,22 +104,15 @@ to_deepseek() {  # 0: DeepSeek and Qwen are up and each answered one request
   fi
   drop_cache
   if ! healthy 8888; then
-    phase "stop Qwen"
-    healthy 8889 && { wait_until "$IDLE_WAIT" idle 8889 || log "Qwen stayed busy for $IDLE_WAIT s: stop it anyway"; }
-    qwen_stop
     phase "start DeepSeek"
     ds_stop
     wait_until 120 eval '[ "$(avail)" -ge 100 ]' || log "only $(avail) GiB available before the DeepSeek start"
     ds_up || { log "second try"; ds_stop; ds_up; }
   fi
-  if ! healthy 8889; then
-    phase "start Qwen"
-    qwen_start || log "the Qwen start command failed"
-  fi
-  local ok=1 p
-  for p in 8888 8889; do smoke $p || { ok=0; log "port $p gave no answer to the test request"; }; done
-  log "RESTORE $([ $ok = 1 ] && echo DONE || echo FAIL): DeepSeek $(healthy 8888 && echo up || echo DOWN), Qwen $(healthy 8889 && echo up || echo DOWN), $(avail) GiB available"
-  [ $ok = 1 ] || alert "The restore of the workers failed: DeepSeek $(healthy 8888 && echo up || echo DOWN), Qwen $(healthy 8889 && echo up || echo DOWN). Log: $LOG"
+  local ok=1
+  smoke 8888 || { ok=0; log "port 8888 gave no answer to the test request"; }
+  log "RESTORE $([ $ok = 1 ] && echo DONE || echo FAIL): DeepSeek $(healthy 8888 && echo up || echo DOWN), $(avail) GiB available"
+  [ $ok = 1 ] || alert "The restore of DeepSeek failed: DeepSeek $(healthy 8888 && echo up || echo DOWN). Log: $LOG"
   [ $ok = 1 ]
 }
 ink_boot() {  # $1: "draft" or "nodraft"; 0 healthy and two tool-call turns gave HTTP 200
@@ -171,7 +148,6 @@ to_inkling() {
 }
 status() {
   echo "DeepSeek (8888): $(healthy 8888 && echo up || echo down), container $(ds_state)"
-  echo "Qwen (8889):     $(healthy 8889 && echo up || echo down)"
   echo "Inkling (8000):  $(healthy 8000 && [ -n "$(ink_state)" ] && echo up || echo down), container $(ink_state || true)"
   echo "Available: $(avail) GiB. Scheduled DeepSeek job hours now: $(quiet_now && echo yes || echo no)"
 }
@@ -202,7 +178,7 @@ case "$ACTION" in
   deepseek) to_deepseek ;;
   ensure)
     if [ -n "$(find "$HOLD" -mmin -1440 2> /dev/null)" ]; then log "ensure: the hold file $HOLD exists: nothing done"
-    elif healthy 8888 && [ -z "$(ink_state)" ]; then log "ensure: DeepSeek is up and no Inkling container exists: nothing done (Qwen $(healthy 8889 && echo up || echo DOWN))"
+    elif healthy 8888 && [ -z "$(ink_state)" ]; then log "ensure: DeepSeek is up and no Inkling container exists: nothing done"
     else to_deepseek; fi ;;
 esac
 rc=$?
