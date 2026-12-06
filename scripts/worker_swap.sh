@@ -16,8 +16,11 @@
 # free at its start, so stop every other model server first (the script stops only Inkling). A server gets up to
 # IDLE_WAIT seconds to become idle before its stop; `inkling` then stops nothing, and the restore goes on.
 # After the restore, one request tests DeepSeek. A failed restore sends ALERT_TO a message.
+# Before a DeepSeek start, tools/drop_page_cache.py drops the model weights in CACHE_DIRS from the page cache.
+# A full page cache made a server start fail with "CUDA error: out of memory" at 24 GiB available (2026-12-02).
 #
-# Environment: SEQS (Inkling sequences, default 4), FORCE, LOG, ALERT_TO (default discord:#general), IDLE_WAIT.
+# Environment: SEQS (Inkling sequences, default 4), FORCE, LOG, ALERT_TO (default discord:#general), IDLE_WAIT,
+# CACHE_DIRS (the folders of the page-cache drop, separated by spaces).
 # A file results/worker-restore.hold that is less than 24 hours old makes `ensure` do nothing (a test window).
 # SWAP_STUB names a file that replaces the server functions (tests/test_worker_swap.py).
 set -u
@@ -36,6 +39,8 @@ IDLE_WAIT=${IDLE_WAIT:-600}
 DS_WAIT=${DS_WAIT:-1500}
 INK_WAIT=${INK_WAIT:-1200}
 TICK=${TICK:-5}
+DROP_PY=${DROP_PY:-$(dirname "$(readlink -f "$0")")/../tools/drop_page_cache.py}
+CACHE_DIRS=${CACHE_DIRS:-$HOME/.cache/huggingface/hub /home/colin-spark/Projects/DeepSeek-v4-Flash-One-DGX-Spark/data $S/data}
 ACTION=${1:-status}
 
 log() { echo "$(date '+%F %T') $*"; }
@@ -50,10 +55,9 @@ ds_start() { docker start "$DS_CONTAINER" > /dev/null; }
 ink_state() { docker inspect -f '{{.State.Status}}' "$INK" 2> /dev/null; }
 ink_rm() { docker logs "$INK" > "${LOG%.log}-inkling-server.log" 2>&1; docker rm -f "$INK" > /dev/null 2>&1; }
 alert() { hermes send -q -t "$ALERT_TO" -s "worker-swap on the Spark" "$1" || log "the alert was not sent"; }
-drop_cache() {  # a large page cache can make a CUDA allocation fail here: drop the Inkling weights from it
-  python3 -I -c 'import os, glob
-for p in glob.glob(os.path.expanduser("~/.cache/huggingface/hub/models--thinkingmachines--Inkling-2-Mini/blobs/*")):
-    fd = os.open(p, os.O_RDONLY); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.close(fd)'
+drop_cache() {  # a full page cache can make a CUDA allocation fail with 20+ GiB "available": drop the weights from it
+  # shellcheck disable=SC2086
+  log "$(python3 -I "$DROP_PY" $CACHE_DIRS 2>&1 | tail -1)"
 }
 smoke() {  # one short chat request to the server on port $1 gives HTTP 200
   local m
@@ -102,11 +106,11 @@ to_deepseek() {  # 0: DeepSeek is up and answered one request
     healthy 8000 && { wait_until "$IDLE_WAIT" idle 8000 || log "Inkling stayed busy for $IDLE_WAIT s: stop it anyway"; }
     ink_rm
   fi
-  drop_cache
   if ! healthy 8888; then
     phase "start DeepSeek"
     ds_stop
     wait_until 120 eval '[ "$(avail)" -ge 100 ]' || log "only $(avail) GiB available before the DeepSeek start"
+    drop_cache
     ds_up || { log "second try"; ds_stop; ds_up; }
   fi
   local ok=1
