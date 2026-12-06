@@ -31,7 +31,7 @@ services:
       retries: 3
     environment:
       PORT: "8888"
-      HOST: "0.0.0.0"
+      HOST: "127.0.0.1"   # loopback only since 2026-12-02 (security audit): no LAN or tailnet access; every client uses 127.0.0.1:8888
       SERVED_MODEL_NAME: deepseek-v4-flash-0731-k160t5
       SKIP_DOWNLOAD: "1"
       MAX_MODEL_LEN: "160000"
@@ -47,7 +47,7 @@ services:
       DSPARK_DRAFT_EXPERTS: "64"
       DSPARK_STRUCTURED_EXPERTS_PER_CATEGORY: "32"
       VLLM_USE_B12X_WO_PROJECTION: "1"
-      GPU_MEMORY_UTILIZATION: "0.90"   # only the boot check since the KV is pinned (--kv-cache-memory-bytes); 0.93 failed it on 2026-11-07 (112.9 GiB free, 113.2 needed)
+      GPU_MEMORY_UTILIZATION: "0.74"   # only the boot check since the KV is pinned (--kv-cache-memory-bytes): 0.74 x 121.7 = about 90 GiB free at boot, so DeepSeek starts while Qwen serves (night-train spike 3b, 2026-11-21: healthy in 172 s, lowest free 5,934 MB). It was 0.90, which needed Qwen stopped first
       VERIFY_MODEL_CHECKSUMS: "1"
       MAX_CUDAGRAPH_CAPTURE_SIZE: "24"
       CUDAGRAPH_CAPTURE_SIZES: "6,12,24"
